@@ -232,6 +232,7 @@ func TestReplay(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%v (run with -update to create it)", err)
 			}
+			want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n")) // a Windows checkout may turn LF into CRLF
 			if strings.TrimSpace(string(want)) != string(js) {
 				t.Fatalf("the session plays differently now:\ngot  %s\nwant %s", js, want)
 			}

@@ -1,0 +1,5 @@
+# LF everywhere, also in a Windows checkout: test data is compared byte for byte.
+* text=auto eol=lf
+*.gz binary
+*.png binary
+*.ico binary
