@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  openmagic-setup.exe: installs usbip-win2 (if missing) and then openmagic.msi.
+  usbip-win2 is BSD-2-Clause software by Vadym Hrynchyshyn, redistributed unmodified:
+  https://github.com/vadimgrn/usbip-win2
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Bundle Name="openmagic" Manufacturer="openmagic" Version="$(Version)"
+          UpgradeCode="9D1F0B4A-6C2E-4B8D-8E57-3F1A2C6D9B40"
+          AboutUrl="https://github.com/PetukhovAlexey/openmagic"
+          HelpUrl="https://github.com/PetukhovAlexey/openmagic/issues"
+          IconSourceFile="openmagic.ico">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
+          LicenseUrl="https://github.com/PetukhovAlexey/openmagic#credits-and-licenses"
+          LogoFile="logo.png" SuppressOptionsUI="yes" />
+    </BootstrapperApplication>
+
+    <!-- The finish page's "Launch" button starts the tray as the user (not elevated, as a
+         custom action in the per-machine MSI would); it opens the settings window. -->
+    <Variable Name="LaunchTarget" Value="[ProgramFiles64Folder]openmagic\openmagic-tray.exe" />
+    <Variable Name="LaunchArguments" Value="--settings" />
+
+    <!-- Installed means the driver service and a usbip.exe at least as new as the bundled
+         one: openmagic runs its attach/detach commands. -->
+    <util:RegistrySearch Id="UsbipSearch" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\usbip2_ude"
+                         Result="exists" Variable="UsbipDriver" />
+    <util:FileSearch Id="UsbipExeSearch" Path="[ProgramFiles64Folder]USBip\usbip.exe"
+                     Result="version" Variable="UsbipExeVersion" />
+    <Variable Name="UsbipMinVersion" Type="version" Value="$(UsbipVersion)" />
+
+    <Chain>
+      <ExePackage Id="usbip_win2" SourceFile="$(Vendor)\$(UsbipInstaller)"
+                  DisplayName="usbip-win2 (virtual USB, Microsoft-signed drivers)"
+                  DetectCondition="UsbipDriver AND UsbipExeVersion &gt;= UsbipMinVersion" Permanent="yes" Vital="yes"
+                  InstallArguments="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+                  Description="usbip-win2, BSD-2-Clause, https://github.com/vadimgrn/usbip-win2">
+        <ExitCode Value="0" Behavior="success" />
+        <ExitCode Value="3010" Behavior="scheduleReboot" />
+        <!-- BSD-2-Clause: the copyright notice and licence travel with the binary. -->
+        <Payload SourceFile="usbip-LICENSE.txt" />
+      </ExePackage>
+      <MsiPackage Id="openmagic" SourceFile="$(Dist)\openmagic-$(Version).msi" Vital="yes" />
+    </Chain>
+  </Bundle>
+</Wix>

@@ -1,0 +1,25 @@
+{
+  "reports": 5314,
+  "presses": {
+    "back": 3,
+    "forward": 3,
+    "key 0x8+0x2b": 2,
+    "left": 18,
+    "middle": 6,
+    "right": 8
+  },
+  "events": {
+    "middle": 6,
+    "swipe left": 3,
+    "swipe right": 3,
+    "swipe up": 2
+  },
+  "wheel_down": 341,
+  "wheel_up": 377,
+  "pan_left": 10,
+  "pan_right": 8,
+  "requests": 0,
+  "replies": 0,
+  "swallowed": 0,
+  "touch_enables": 0
+}

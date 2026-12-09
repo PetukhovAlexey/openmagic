@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  openmagic.msi: the programs, the service and the tray autostart.
+  The Bluetooth adapter is not touched here: the tray's settings window (Bluetooth adapter page) hands it to openmagic
+  (with a check and an automatic rollback). On uninstall `openmagic cleanup` gives the
+  adapter back to Windows and restores Apple's HID descriptor.
+  Requires usbip-win2 (openmagic-setup.exe installs it first).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="openmagic" Manufacturer="openmagic" Version="$(Version)"
+           UpgradeCode="5E8B7B2C-4E3A-4F67-9C0B-0A4D3B1E7F21" Scope="perMachine"
+           InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Description="Apple Magic Mouse on Windows: smooth scrolling and gestures" />
+    <!-- Same-version upgrades too: two builds of one version replace each other instead of
+         installing side by side. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of openmagic is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/PetukhovAlexey/openmagic" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/PetukhovAlexey/openmagic/issues" />
+    <Property Id="ARPPRODUCTICON" Value="openmagic.ico" />
+    <Icon Id="openmagic.ico" SourceFile="openmagic.ico" />
+
+    <!-- usbip-win2's virtual USB controller driver. -->
+    <Property Id="USBIP_INSTALLED">
+      <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\usbip2_ude" Name="ImagePath" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR USBIP_INSTALLED"
+            Message="openmagic needs usbip-win2. Install it from https://github.com/vadimgrn/usbip-win2/releases (or use openmagic-setup.exe, which installs both)." />
+    <Launch Condition="Installed OR VersionNT64" Message="openmagic needs 64-bit Windows." />
+    <!-- pnputil /restart-device, which the service uses, came with Windows 10 version 2004. -->
+    <Property Id="WINBUILD">
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR WINBUILD &gt;= 19041" Message="openmagic needs Windows 10 version 2004 or later." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="openmagic">
+        <Component Id="Service" Bitness="always64">
+          <File Id="openmagicExe" Source="$(Dist)\openmagic.exe" KeyPath="yes" />
+          <ServiceInstall Name="openmagic" DisplayName="openmagic (Magic Mouse)"
+                          Description="Smooth scrolling and gestures for Apple Magic Mouse through the Windows Bluetooth stack."
+                          Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
+                          Arguments="service">
+            <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
+                                ThirdFailureActionType="restart" RestartServiceDelayInSeconds="1"
+                                ResetPeriodInDays="1" />
+            <!-- "Also after a stop with an error code" is set by the service itself at start. -->
+          </ServiceInstall>
+          <ServiceControl Id="ServiceControl" Name="openmagic" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+          <!-- Windows Installer removes only folders it created itself: be explicit. -->
+          <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        </Component>
+        <Component Id="Tray" Bitness="always64">
+          <File Id="trayExe" Source="$(Dist)\openmagic-tray.exe" KeyPath="yes" />
+          <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                         Name="openmagic-tray" Type="string" Value="&quot;[INSTALLFOLDER]openmagic-tray.exe&quot; --autostart" />
+        </Component>
+        <Component Id="License" Bitness="always64">
+          <File Id="license" Source="..\LICENSE" Name="LICENSE.txt" KeyPath="yes" />
+        </Component>
+        <Component Id="Notice" Bitness="always64">
+          <File Id="notice" Source="NOTICE.txt" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Start menu: starts the tray (after "Exit") or, if it runs, opens its settings. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Bitness="always64">
+        <Shortcut Id="StartMenuShortcut" Name="openmagic" Description="Magic Mouse settings and battery"
+                  Target="[INSTALLFOLDER]openmagic-tray.exe" Arguments="--settings"
+                  WorkingDirectory="INSTALLFOLDER" Icon="openmagic.ico" />
+        <RegistryValue Root="HKLM" Key="Software\openmagic" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="openmagic">
+      <ComponentRef Id="Service" />
+      <ComponentRef Id="Tray" />
+      <ComponentRef Id="StartMenu" />
+      <ComponentRef Id="License" />
+      <ComponentRef Id="Notice" />
+    </Feature>
+
+    <!-- The tray holds its exe open: close it before replacing or removing files. -->
+    <util:CloseApplication Id="CloseTray" Target="openmagic-tray.exe" CloseMessage="yes"
+                           TerminateProcess="0" RebootPrompt="no" />
+
+    <!-- Uninstall (not an upgrade): give the adapter back, restore Apple's descriptor. -->
+    <SetProperty Id="Cleanup" Value="&quot;[INSTALLFOLDER]openmagic.exe&quot; cleanup"
+                 Before="Cleanup" Sequence="execute" />
+    <CustomAction Id="Cleanup" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="Cleanup" Before="StopServices" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />    </InstallExecuteSequence>
+  </Package>
+</Wix>
