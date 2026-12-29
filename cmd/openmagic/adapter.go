@@ -23,6 +23,13 @@ import (
 // adapter back to its original driver.
 const bringUpTimeout = 40 * time.Second
 
+var (
+	listReleaseAdapters = setup.Adapters
+	listReleasePhantoms = setup.Phantoms
+	releaseAdapter      = setup.ReleaseToWindows
+	releasePhantom      = setup.ReleasePhantom
+)
+
 type adapterJSON struct {
 	Instance string `json:"instance"`
 	Name     string `json:"name"`
@@ -119,7 +126,11 @@ func use(instance string) error {
 	if cfg.Adapter != "" && !strings.EqualFold(cfg.Adapter, instance) {
 		fmt.Println("Giving the previous adapter back to Windows...")
 		detachAll()
-		releaseOurs(cfg.Adapter, instance)
+		forgetChoice()
+		if err := releaseOurs(cfg.Adapter, instance); err != nil {
+			startService()
+			return releaseFailure(err)
+		}
 	}
 
 	clearReleased() // a new choice: no earlier "given back for now" applies
@@ -149,51 +160,56 @@ func use(instance string) error {
 			"The adapter was switched to WinUSB, but a restart of Windows is needed before openmagic can use it.")
 	}
 	if ok, problem := waitStarted(instance, 10*time.Second); !ok {
-		forgetChoice()
-		if setup.ReleaseToWindows(instance) == nil {
-			forgetChoice(instance)
-		}
-		startService()
-		return writeResult(false, "not_started",
-			"WinUSB was installed on the adapter, but the adapter did not start (problem code %d). It was given back to Windows.", problem)
+		return rollbackUse(instance, "not_started",
+			fmt.Sprintf("WinUSB was installed on the adapter, but the adapter did not start (problem code %d).", problem))
 	}
 	fmt.Println("Checking that the adapter works without its vendor driver...")
 	info, err := setup.Probe(instance)
 	if err != nil {
-		forgetChoice()
-		if setup.ReleaseToWindows(instance) == nil {
-			forgetChoice(instance)
-		}
-		startService()
-		return writeResult(false, "hci_failed", "The adapter does not answer basic Bluetooth commands on its own (%v). It was given back to Windows.", err)
+		return rollbackUse(instance, "hci_failed",
+			fmt.Sprintf("The adapter does not answer basic Bluetooth commands on its own (%v).", err))
 	}
 	fmt.Printf("Adapter answers: HCI %d, LMP %d, manufacturer %#04x\n", info.HCIVersion, info.LMPVersion, info.Manufacturer)
 
 	if err := startService(); err != nil {
-		forgetChoice()
-		if setup.ReleaseToWindows(instance) == nil {
-			forgetChoice(instance)
-		}
-		return writeResult(false, "internal", "Starting the service: %v", err)
+		return rollbackUse(instance, "internal", fmt.Sprintf("Starting the service: %v.", err))
 	}
 	fmt.Println("Waiting for Windows to bring the adapter up...")
 	deadline := time.Now().Add(bringUpTimeout)
 	for !setup.VirtualAdapterUp() {
 		if time.Now().After(deadline) {
 			stopService()
-			forgetChoice()
 			detachAll()
-			if setup.ReleaseToWindows(instance) == nil {
-				forgetChoice(instance)
-			}
-			startService()
-			return writeResult(false, "no_windows_adapter",
-				"Windows did not bring the adapter up through openmagic within %v; the original driver was restored. Details: %s",
-				bringUpTimeout, filepath.Join(config.Dir(), "openmagic.log"))
+			return rollbackUse(instance, "no_windows_adapter",
+				fmt.Sprintf("Windows did not bring the adapter up through openmagic within %v. Details: %s.",
+					bringUpTimeout, filepath.Join(config.Dir(), "openmagic.log")))
 		}
 		time.Sleep(time.Second)
 	}
 	return writeResult(true, "ok", "openmagic now drives %s.", setup.Name(instance))
+}
+
+func rollbackUse(instance, code, message string) error {
+	forgetChoice()
+	err := releaseAdapter(instance)
+	if err == nil {
+		forgetChoice(instance)
+	}
+	if startErr := startService(); startErr != nil {
+		log.Printf("starting the idle service after rollback: %v", startErr)
+	}
+	if err != nil {
+		return releaseFailure(fmt.Errorf("%s %w", message, err))
+	}
+	return writeResult(false, code, "%s The adapter was given back to Windows.", message)
+}
+
+func releaseFailure(err error) error {
+	if errors.Is(err, setup.ErrRestartRequired) {
+		return writeResult(false, "restart_needed",
+			"Restart Windows to finish giving the adapter back; restoration is not yet confirmed. Details: %v", err)
+	}
+	return writeResult(false, "release_failed", "Giving the adapter back did not finish: %v", err)
 }
 
 // waitStarted waits until the adapter, just bound to WinUSB, runs. problem: its
@@ -214,6 +230,9 @@ func waitStarted(instance string, d time.Duration) (bool, uint32) {
 // that list too.
 func forgetChoice(released ...string) {
 	err := config.UpdateService(func(s *config.Service) {
+		if s.Adapter != "" {
+			s.AddBound(s.Adapter)
+		}
 		s.Adapter = ""
 		for _, id := range released {
 			s.RemoveBound(id)
@@ -238,7 +257,7 @@ func release() error {
 	restoreDescriptors()
 	if err := releaseOurs(cfg.Adapter, ""); err != nil {
 		startService()
-		return writeResult(false, "release_failed", "Giving the adapter back: %v", err)
+		return releaseFailure(err)
 	}
 	startService() // idles until an adapter is chosen
 	return writeResult(true, "released", "The adapter is back with Windows.")
@@ -266,7 +285,11 @@ func cleanup() error {
 	detachAll()
 	restoreDescriptors()
 	if err := releaseOurs(cfg.Adapter, ""); err != nil {
-		err = fmt.Errorf("uninstall: the Bluetooth adapter may still be on WinUSB (give it back in Device Manager): %w", err)
+		if errors.Is(err, setup.ErrRestartRequired) {
+			err = fmt.Errorf("uninstall: adapter restoration is pending a Windows restart: %w", err)
+		} else {
+			err = fmt.Errorf("uninstall: the Bluetooth adapter may still be on WinUSB (give it back in Device Manager): %w", err)
+		}
 		log.New(openLog(), "", log.LstdFlags).Print(err)
 		return err // main prints it to stderr and exits with 1
 	}
@@ -300,29 +323,32 @@ func releaseOurs(configured, keep string) error {
 // unplugged ones still on WinUSB (their device node is removed). Only USB Bluetooth
 // adapters are touched, whatever service.json says.
 func releaseAdapters(ours func(instance string) bool, configured string) (released []string, _ error) {
-	list, err := setup.Adapters()
+	list, err := listReleaseAdapters()
 	if err != nil {
 		return nil, err
 	}
 	var errs []error
+	attempted := make(map[string]bool)
 	for _, a := range list {
 		if ours(a.Instance) && (a.WinUSB || strings.EqualFold(a.Instance, configured)) {
-			if err := setup.ReleaseToWindows(a.Instance); err != nil {
+			attempted[strings.ToUpper(a.Instance)] = true
+			if err := releaseAdapter(a.Instance); err != nil {
 				errs = append(errs, err)
 			} else {
 				released = append(released, a.Instance)
 			}
 		}
 	}
-	phantoms, err := setup.Phantoms() // all on WinUSB, Bluetooth class
+	phantoms, err := listReleasePhantoms() // all on WinUSB, Bluetooth class
 	if err != nil {
 		errs = append(errs, err)
 	}
 	for _, a := range phantoms {
-		if !ours(a.Instance) {
+		// A just-removed node can appear here too; do not retry a pending release.
+		if !ours(a.Instance) || attempted[strings.ToUpper(a.Instance)] {
 			continue
 		}
-		if err := setup.ReleasePhantom(a.Instance); err != nil {
+		if err := releasePhantom(a.Instance); err != nil {
 			errs = append(errs, err)
 		} else {
 			released = append(released, a.Instance)

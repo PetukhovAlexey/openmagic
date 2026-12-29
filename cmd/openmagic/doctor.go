@@ -129,9 +129,7 @@ func report() error {
 	}
 	fmt.Println("usbip-win2:", map[bool]string{true: usbip.USBIPExe(), false: "NOT installed"}[exists(usbip.USBIPExe())])
 	fmt.Println()
-	if err := status(); err != nil {
-		return err
-	}
+	statusErr := status()
 	fmt.Println("\nAdapter support:")
 	adapters(false)
 	fmt.Println("Windows Bluetooth through openmagic:", map[bool]string{true: "up", false: "not running"}[setup.VirtualAdapterUp()])
@@ -157,7 +155,7 @@ func report() error {
 	}
 	fmt.Println("\nLast log lines:")
 	tail(filepath.Join(config.Dir(), "openmagic.log"), 25)
-	return nil
+	return statusErr
 }
 
 func tail(path string, n int) {

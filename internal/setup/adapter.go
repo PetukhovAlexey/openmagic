@@ -5,8 +5,8 @@
 package setup
 
 import (
+	"errors"
 	"fmt"
-	"github.com/PetukhovAlexey/openmagic/internal/config"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -15,7 +15,13 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/PetukhovAlexey/openmagic/internal/config"
 )
+
+// ErrRestartRequired means Windows has not finished restoring the adapter. It must
+// not be treated as confirmation that the adapter is back on a working driver.
+var ErrRestartRequired = errors.New("restart Windows to finish restoring the adapter")
 
 var (
 	classUSBDevice = windows.GUID{Data1: 0x88BAE032, Data2: 0x5A81, Data3: 0x49F0,
@@ -138,10 +144,23 @@ func Phantoms() ([]Adapter, error) {
 // ReleasePhantom removes the device node of an unplugged adapter (see Phantoms). No
 // rescan: the device is not there to be found.
 func ReleasePhantom(instance string) error {
-	c := exec.Command(config.System32("pnputil.exe"), "/remove-device", instance)
+	return pnputil("/remove-device", instance)
+}
+
+var runPnPUtil = func(args ...string) ([]byte, error) {
+	c := exec.Command(config.System32("pnputil.exe"), args...)
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	if out, err := c.CombinedOutput(); err != nil {
-		return fmt.Errorf("pnputil /remove-device %s: %v: %s", instance, err, strings.TrimSpace(string(out)))
+	return c.CombinedOutput()
+}
+
+func pnputil(args ...string) error {
+	out, err := runPnPUtil(args...)
+	if err != nil {
+		var exit interface{ ExitCode() int }
+		if errors.As(err, &exit) && exit.ExitCode() == int(windows.ERROR_SUCCESS_REBOOT_REQUIRED) {
+			return fmt.Errorf("pnputil %s: %w (%v): %s", strings.Join(args, " "), ErrRestartRequired, err, strings.TrimSpace(string(out)))
+		}
+		return fmt.Errorf("pnputil %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -228,13 +247,12 @@ func BindWinUSB(instance string) (reboot bool, err error) {
 }
 
 // ReleaseToWindows gives the adapter back: removes the device node and rescans, so
-// Windows picks its best driver again (Bluetooth or the vendor's).
+// Windows picks its best driver again (Bluetooth or the vendor's). If a restart is
+// required, it returns ErrRestartRequired instead of claiming restoration finished.
 func ReleaseToWindows(instance string) error {
 	for _, args := range [][]string{{"/remove-device", instance}, {"/scan-devices"}} {
-		c := exec.Command(config.System32("pnputil.exe"), args...)
-		c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		if out, err := c.CombinedOutput(); err != nil {
-			return fmt.Errorf("pnputil %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		if err := pnputil(args...); err != nil {
+			return err
 		}
 	}
 	return nil
