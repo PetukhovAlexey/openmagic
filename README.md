@@ -117,9 +117,8 @@ with a support level. When you pick one, `openmagic use`:
 does it too and restores Apple's descriptor. An adapter that is unplugged at that moment goes back to
 Windows' driver the next time it is plugged in. If the service cannot keep the adapter (for example
 another program holds the USB/IP port), it gives the adapter back to Windows before stopping.
-If Windows returns restart-required (`3010`) during release or rollback, restoration is still pending:
-openmagic reports `restart_needed`, not a restored or ready adapter. Restart Windows before checking
-Bluetooth again; the adapter remains tracked for cleanup rather than being forgotten as restored.
+If release or rollback reports `restart_needed` (Windows `3010`), restart Windows: adapter restoration
+is pending, not confirmed.
 
 **3. Known failure modes are repaired while running.** All but the last three rows were hit on real
 hardware during development (the last three are handled by design and still need field reports); each has a fix in the service:
@@ -174,39 +173,16 @@ built‑in adapter can then be left to Windows. Reports for other adapters are v
 
 ### Tested Intel AX211 native-service setup
 
-This is one tested physical PC, **not universal Intel or adapter compatibility**:
+One Windows 11 PC was tested with an Intel AX211 (`8087:0033`, Intel driver 24.90.0.3), a Lightning
+Magic Mouse 2 and official Microsoft-signed usbip-win2 0.9.8.1. Secure Boot and Memory Integrity stayed
+enabled; no dongle or separate firmware download was needed.
 
-| Component | Tested configuration |
-|---|---|
-| PC and OS | Surface Laptop 6 for Business; Windows 11 Enterprise x64, build 26300.10251 |
-| Bluetooth controller | Built-in USB Intel AX211 (`8087:0033`); installed Intel driver 24.90.0.3 |
-| Mouse | Lightning Magic Mouse 2, Bluetooth `004C:0269` |
-| USB/IP driver | Official upstream usbip-win2 0.9.8.1; Microsoft-signed `usbip2_ude.sys/.cat` and `usbip2_filter.sys/.cat` |
-| Windows protections | Secure Boot and Memory Integrity enabled |
+The physical adapter stays on in-box **WinUSB**; its USB/IP virtual counterpart uses the **existing
+Intel driver (`BTHUSB` + `ibtusb`)**, not generic `BTHUSB` alone. Automatic service startup and normal
+tray autostart worked, including one full PC reboot.
 
-The physical Intel adapter stays on Microsoft's in-box **WinUSB**. Windows attaches its USB/IP virtual
-counterpart using the **existing Intel driver (`BTHUSB` + `ibtusb`)**, not generic `BTHUSB` alone.
-No dongle or separately downloaded firmware image was used. The service uses Windows **Automatic**
-startup, and the per-user tray starts through the normal Run entry; no custom repair or driver-swapping
-scheduled task remains.
-
-A cold WinUSB `openmagic use` attempt initially failed at `HCI_Reset` (`0x0C03`, status `0x01`).
-Bumble documents Intel bootloader behavior, but its cold firmware loader did not support this exact
-variant (27), so it loaded no additional firmware image. After a controlled controller reset and a
-BOOTLOADER check with the existing Bumble utility, **starting the service alone** initialized the
-controller through the virtual Intel driver, authenticated the mouse and enabled its touch sensor.
-That successful test did not run `use` or perform a warm driver swap.
-
-Plain service stop/start then worked while the physical adapter remained on WinUSB. A subsequent
-**full PC restart** also brought up the service and virtual Intel driver automatically, with mouse
-authentication and touch enable observed; scrolling and two-finger desktop switching were confirmed
-in actual use. The controlled reset, service restarts and that one full reboot are distinct tests:
-**sleep/wake remains unverified**, and no local-versus-RDP gesture-routing guarantee is made.
-The [headset microphone limitation](#limitations) still applies.
-
-In the initial installation, the full installer returned `0` even though its log contained a
-`pnputil` driver-install result of `3010` and a restart requirement. An installer exit of `0` alone
-does not prove that no reboot is pending; check its log and finish any required Windows restart.
+This is **not general Intel compatibility**: a cold `use` probe can still fail, and **sleep/wake is
+unverified**. The [headset microphone limitation](#limitations) still applies.
 
 ## Install
 
@@ -246,10 +222,8 @@ openmagic doctor              diagnostic report for bug reports (Bluetooth addre
 openmagic run [--trace]       run in a console (stop the service first)
 ```
 
-`status` and `doctor` query the service with read-only SCM/service access. "Service: not installed"
-means Windows reported that the service does not exist; access-denied and other query failures are
-reported as errors, not as absence. `doctor` still prints the remaining diagnostics and returns an
-error if the service-status check failed.
+`status` and `doctor` use read-only service queries. Only a missing service is reported as "not
+installed"; access/query failures return an error, and `doctor` still prints the remaining diagnostics.
 
 Logs: `%ProgramData%\openmagic\openmagic.log`. Settings: `%ProgramData%\openmagic\settings.json`
 (written by the settings window, re‑read by the service every second; out‑of‑range values fall back to
