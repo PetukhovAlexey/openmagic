@@ -314,7 +314,7 @@ func uninstall() error {
 	if !isAdmin() {
 		return errors.New("run as administrator")
 	}
-	cleanup()
+	cleanupErr := cleanup()
 	if m, err := mgr.Connect(); err == nil {
 		if s, err := m.OpenService(config.ServiceName); err == nil {
 			s.Delete()
@@ -330,9 +330,9 @@ func uninstall() error {
 			k.Close()
 		}
 	}
-	fmt.Println("Done. Program files are left in", filepath.Join(os.Getenv("ProgramFiles"), "openmagic"),
+	fmt.Println("Program files are left in", filepath.Join(os.Getenv("ProgramFiles"), "openmagic"),
 		"and logs in", config.Dir(), "— delete them if you like.")
-	return nil
+	return cleanupErr
 }
 
 func status() error {
@@ -365,21 +365,55 @@ func status() error {
 			fmt.Printf("   %s\n", m.Key())
 		}
 	}
-	state := "not installed"
-	if m, err := mgr.Connect(); err == nil {
-		if s, err := m.OpenService(config.ServiceName); err == nil {
-			if q, err := s.Query(); err == nil {
-				state = map[svc.State]string{svc.Stopped: "stopped", svc.StartPending: "starting",
-					svc.StopPending: "stopping", svc.Running: "running"}[q.State]
-			}
-			s.Close()
-		}
-		m.Disconnect()
+	state, serviceErr := serviceState()
+	if serviceErr != nil {
+		fmt.Printf("Service: query failed (%v)\n", serviceErr)
+	} else {
+		fmt.Println("Service:", state)
 	}
-	fmt.Println("Service:", state)
 	fmt.Println("usbip-win2:", map[bool]string{true: "installed", false: "NOT installed"}[exists(usbip.USBIPExe())])
 	fmt.Println("Logs:", config.Dir())
-	return nil
+	return serviceErr
+}
+
+var (
+	openStatusSCM      = windows.OpenSCManager
+	openStatusService  = windows.OpenService
+	queryStatusService = windows.QueryServiceStatus
+	closeStatusHandle  = windows.CloseServiceHandle
+)
+
+func serviceState() (string, error) {
+	m, err := openStatusSCM(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return "", fmt.Errorf("connecting to the Service Control Manager: %w", err)
+	}
+	defer closeStatusHandle(m)
+	name, err := windows.UTF16PtrFromString(config.ServiceName)
+	if err != nil {
+		return "", err
+	}
+	s, err := openStatusService(m, name, windows.SERVICE_QUERY_STATUS)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return "not installed", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("opening service %s for status: %w", config.ServiceName, err)
+	}
+	defer closeStatusHandle(s)
+	var q windows.SERVICE_STATUS
+	if err := queryStatusService(s, &q); err != nil {
+		return "", fmt.Errorf("querying service %s: %w", config.ServiceName, err)
+	}
+	state, ok := map[svc.State]string{
+		svc.Stopped: "stopped", svc.StartPending: "starting", svc.StopPending: "stopping",
+		svc.Running: "running", svc.ContinuePending: "continuing", svc.PausePending: "pausing",
+		svc.Paused: "paused",
+	}[svc.State(q.CurrentState)]
+	if !ok {
+		state = fmt.Sprintf("unknown (%d)", q.CurrentState)
+	}
+	return state, nil
 }
 
 func createService(exe string) error {
@@ -417,7 +451,7 @@ func createService(exe string) error {
 	return s.SetRecoveryActionsOnNonCrashFailures(true)
 }
 
-func startService() error {
+var startService = func() error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
